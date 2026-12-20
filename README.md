@@ -5,6 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](#installation)
 [![MCP Ready](https://img.shields.io/badge/MCP-stdio%20JSON--RPC%202.0-purple.svg)](#mcp-server)
+[![m0shaban/ai-io-guard MCP server](https://glama.ai/mcp/servers/m0shaban/ai-io-guard/badges/score.svg)](https://glama.ai/mcp/servers/m0shaban/ai-io-guard)
 
 **Zero-dependency deterministic I/O security firewall** for AI agents, Text-to-SQL pipelines, and enterprise RAG ingestion — with built-in CLI and **Model Context Protocol (MCP)** stdio server.
 
