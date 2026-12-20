@@ -1,0 +1,90 @@
+[build-system]
+requires = ["setuptools>=77.0.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-io-guard"
+version = "0.1.0"
+description = "Zero-dependency deterministic I/O security firewall for AI agents & RAG pipelines: Text-to-SQL read-only guard, Magic-Byte/OOXML/Zip-Bomb file inspector, symlink-safe path containment, ReDoS guard, and MCP server"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Mohamed Shaban", email = "m.shaban@nisronix.com" },
+]
+keywords = [
+    "ai-security",
+    "llm-security",
+    "text-to-sql",
+    "sql-injection",
+    "file-inspector",
+    "zip-bomb",
+    "path-traversal",
+    "redos",
+    "rag",
+    "mcp",
+    "model-context-protocol",
+    "python",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Security",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Operating System :: OS Independent",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.6.0",
+    "mypy>=1.10.0",
+    "build>=1.2.0",
+    "twine>=5.0.0",
+]
+
+[project.scripts]
+ai-io-guard = "ai_io_guard.cli:main"
+ai-io-guard-mcp = "ai_io_guard.mcp_server:main"
+
+[project.urls]
+Homepage = "https://github.com/m0shaban/ai-io-guard"
+Documentation = "https://github.com/m0shaban/ai-io-guard#readme"
+Repository = "https://github.com/m0shaban/ai-io-guard"
+Issues = "https://github.com/m0shaban/ai-io-guard/issues"
+Website = "https://nisronix.com"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"*" = ["py.typed"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+addopts = "-ra -q"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true
