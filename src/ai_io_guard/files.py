@@ -13,6 +13,11 @@ import zipfile
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
+from xml.parsers import expat
+
+
+class _ForbiddenRelsXmlError(Exception):
+    """Raised when an OOXML .rels part declares DOCTYPE/ENTITY or external target."""
 
 
 @dataclass(frozen=True)
@@ -162,8 +167,24 @@ class FileInspector:
                     )
 
                 # Stream actual decompressed bytes (never trust spoofed ZIP headers!)
-                entry_chunks: list[bytes] = []
                 collect_rels = low_name.endswith(".rels")
+                rels_parser: expat.XMLParserType | None = None
+                if collect_rels:
+                    rels_parser = expat.ParserCreate()
+
+                    def _on_start_element(_name: str, attrs: dict[str, str]) -> None:
+                        nonlocal has_external_rel
+                        for attr_k, attr_v in attrs.items():
+                            if attr_k.lower() == "targetmode" and attr_v.strip().lower() == "external":
+                                has_external_rel = True
+
+                    def _forbid_doctype(*_args: Any) -> None:
+                        raise _ForbiddenRelsXmlError("DOCTYPE/ENTITY declaration forbidden in OOXML .rels.")
+
+                    rels_parser.StartElementHandler = _on_start_element
+                    rels_parser.StartDoctypeDeclHandler = _forbid_doctype
+                    rels_parser.EntityDeclHandler = _forbid_doctype
+
                 try:
                     with zf.open(info, "r") as member:
                         while True:
@@ -196,8 +217,28 @@ class FileInspector:
                                     risk_level="blocked",
                                     reason=f"Suspicious Zip-Bomb compression ratio ({ratio:.1f}:1).",
                                 )
-                            if collect_rels and len(entry_chunks) < 8:
-                                entry_chunks.append(chunk)
+                            if rels_parser is not None:
+                                rels_parser.Parse(chunk, False)
+                    if rels_parser is not None:
+                        rels_parser.Parse(b"", True)
+                except _ForbiddenRelsXmlError as exc:
+                    return FileInspectionResult(
+                        is_safe=False,
+                        detected_mime="application/zip",
+                        detected_type="ooxml_xxe_blocked",
+                        extension_matches=False,
+                        risk_level="blocked",
+                        reason=str(exc),
+                    )
+                except expat.ExpatError:
+                    return FileInspectionResult(
+                        is_safe=False,
+                        detected_mime="application/zip",
+                        detected_type="corrupt_ooxml_rels",
+                        extension_matches=False,
+                        risk_level="blocked",
+                        reason=f"Malformed XML in OOXML relationship part: {info.filename}",
+                    )
                 except (zipfile.BadZipFile, RuntimeError):
                     return FileInspectionResult(
                         is_safe=False,
@@ -207,9 +248,6 @@ class FileInspector:
                         risk_level="blocked",
                         reason=f"Encrypted or corrupt ZIP entry: {info.filename}",
                     )
-
-                if collect_rels and b'targetmode="external"' in b"".join(entry_chunks).lower():
-                    has_external_rel = True
 
             if has_macros and not self.config.allow_macros:
                 return FileInspectionResult(

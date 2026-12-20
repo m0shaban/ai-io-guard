@@ -336,7 +336,15 @@ def _tokenize_and_strip_comments(sql: str) -> tuple[list[_Token], str]:
     if depth != 0:
         raise SQLGuardError("Unbalanced parentheses in SQL.")
 
-    return tokens, "".join(clean_parts).strip()
+    raw_clean = "".join(clean_parts)
+    lstrip_len = len(raw_clean) - len(raw_clean.lstrip())
+    clean_sql = raw_clean.strip()
+    if lstrip_len > 0:
+        tokens = [
+            _Token(t.kind, t.value, t.upper, t.start - lstrip_len, t.end - lstrip_len, t.depth)
+            for t in tokens
+        ]
+    return tokens, clean_sql
 
 
 def _parse_qualified_ident(tokens: list[_Token], idx: int) -> tuple[str | None, int]:
@@ -359,15 +367,23 @@ def _extract_tables_and_ctes_from_tokens(tokens: list[_Token]) -> tuple[set[str]
     refers to the underlying database table, NOT the CTE itself!
     """
     ctes: set[str] = set()
-    # Map token index ranges belonging to each CTE definition body -> set of CTEs NOT yet visible
-    cte_body_spans: list[tuple[int, int, str]] = []
+    # Each entry: (body_start, body_end, scope_end, cte_name)
+    cte_body_spans: list[tuple[int, int, int, str]] = []
 
     i = 0
     n = len(tokens)
-    # 1. Parse WITH CTE definitions (handles column lists, quoted names, [NOT] MATERIALIZED)
+    # 1. Parse WITH CTE definitions (handles column lists, quoted names, [NOT] MATERIALIZED, subquery scope)
     while i < n:
         tok = tokens[i]
         if tok.kind == "WORD" and tok.upper == "WITH":
+            with_depth = tok.depth
+            scope_end = n
+            if with_depth > 0:
+                m = i + 1
+                while m < n and tokens[m].depth >= with_depth:
+                    m += 1
+                scope_end = m
+
             j = i + 1
             if j < n and tokens[j].kind == "WORD" and tokens[j].upper == "RECURSIVE":
                 j += 1
@@ -400,24 +416,20 @@ def _extract_tables_and_ctes_from_tokens(tokens: list[_Token]) -> tuple[set[str]
                     k += 1
                 body_end = k
                 ctes.add(cte_name)
-                cte_body_spans.append((body_start, body_end, cte_name))
+                cte_body_spans.append((body_start, body_end, scope_end, cte_name))
                 k += 1
                 if k < n and tokens[k].value == ",":
                     j = k + 1
                     continue
                 break
-            i = j
         i += 1
 
     # Helper: which CTE names are actually in scope at token position `pos`
     def _visible_ctes_at(pos: int) -> set[str]:
         visible: set[str] = set()
-        for start, end, name in cte_body_spans:
-            if pos > end:
+        for _start, end, scope_end, name in cte_body_spans:
+            if end < pos < scope_end:
                 visible.add(name)
-            elif start <= pos <= end:
-                # Inside this CTE's own body, THIS cte name is NOT yet defined (non-recursive SQL)
-                pass
         return visible
 
     # 2. Parse FROM / JOIN clauses (handles ONLY, LATERAL, aliased comma-joins, parenthesized tables)
@@ -447,24 +459,70 @@ def _extract_tables_and_ctes_from_tokens(tokens: list[_Token]) -> tuple[set[str]
                             j += 1
                             continue
                         if t.value == "(":
-                            # Could be subquery `(SELECT ...)` OR parenthesized table `(secret_tbl)`
-                            # Look ahead past nested '(' to see if it starts with SELECT/WITH
-                            inner = j + 1
-                            while inner < n and tokens[inner].value == "(":
-                                inner += 1
-                            if inner < n and tokens[inner].kind == "WORD" and tokens[inner].upper in ("SELECT", "WITH"):
-                                # Skip past subquery; outer loop will still inspect tokens inside it
+                            # Only treat as subquery when the IMMEDIATE next token is SELECT or WITH
+                            if (
+                                j + 1 < n
+                                and tokens[j + 1].kind == "WORD"
+                                and tokens[j + 1].upper in ("SELECT", "WITH")
+                            ):
+                                # Skip past subquery opener; outer loop will inspect tokens inside it
                                 expect_table = False
                                 j += 1
                                 continue
-                            # Otherwise treat parenthesized identifier as table reference
-                            ident, next_j = _parse_qualified_ident(tokens, inner)
-                            if ident:
-                                visible = _visible_ctes_at(inner)
-                                if "." in ident or ident not in visible:
-                                    real_tables.add(ident)
+                            # Parenthesized table/comma-join/join expression: scan all tables until matching ')'
+                            close_p = j + 1
+                            while close_p < n and not (
+                                tokens[close_p].value == ")" and tokens[close_p].depth == clause_depth
+                            ):
+                                close_p += 1
+                            p = j + 1
+                            inner_expect = True
+                            while p < close_p:
+                                pt = tokens[p]
+                                if pt.value == "(":
+                                    is_subquery = (
+                                        p + 1 < close_p
+                                        and tokens[p + 1].kind == "WORD"
+                                        and tokens[p + 1].upper in ("SELECT", "WITH")
+                                    )
+                                    # Skip subqueries (visited by outer loop) AND non-table expr parens (e.g. ON coalesce(a, b))
+                                    if is_subquery or not inner_expect:
+                                        sub_d = pt.depth
+                                        p += 1
+                                        while p < close_p and not (
+                                            tokens[p].value == ")" and tokens[p].depth == sub_d
+                                        ):
+                                            p += 1
+                                        inner_expect = False
+                                    p += 1
+                                    continue
+                                if pt.value == "," or (pt.kind == "WORD" and pt.upper == "JOIN"):
+                                    inner_expect = True
+                                    p += 1
+                                    continue
+                                if pt.kind == "WORD" and pt.upper in ("ON", "USING", "AS"):
+                                    inner_expect = False
+                                    p += 1
+                                    continue
+                                if inner_expect:
+                                    if pt.kind == "WORD" and pt.upper in _TABLE_MODIFIERS:
+                                        p += 1
+                                        continue
+                                    ident, next_p = _parse_qualified_ident(tokens, p)
+                                    if ident:
+                                        if next_p < close_p and tokens[next_p].value == "(":
+                                            inner_expect = False
+                                            p = next_p
+                                            continue
+                                        visible = _visible_ctes_at(p)
+                                        if "." in ident or ident not in visible:
+                                            real_tables.add(ident)
+                                        inner_expect = False
+                                        p = next_p
+                                        continue
+                                p += 1
                             expect_table = False
-                            j = next_j
+                            j = close_p + 1
                             continue
                         ident, next_j = _parse_qualified_ident(tokens, j)
                         if ident:
@@ -541,6 +599,34 @@ class SQLGuard:
             val_tok = tokens[lim_idx + 1]
             if val_tok.kind != "NUMBER" or not val_tok.value.isdigit():
                 raise SQLGuardError("Non-integer LIMIT (such as LIMIT ALL or expression) is forbidden.")
+            # Handle MySQL/SQLite `LIMIT offset, count` syntax by clamping `count` and forbidding trailing exprs
+            if lim_idx + 2 < len(tokens) and tokens[lim_idx + 2].value == ",":
+                if lim_idx + 3 >= len(tokens):
+                    raise SQLGuardError("Incomplete LIMIT offset, count clause.")
+                if lim_idx + 4 < len(tokens):
+                    raise SQLGuardError("Trailing expression after LIMIT offset, count is forbidden.")
+                count_tok = tokens[lim_idx + 3]
+                if count_tok.kind != "NUMBER" or not count_tok.value.isdigit():
+                    raise SQLGuardError("Non-integer LIMIT count is forbidden.")
+                if int(count_tok.value) > self.config.max_limit:
+                    return (
+                        base_sql[: count_tok.start]
+                        + str(self.config.max_limit)
+                        + base_sql[count_tok.end :]
+                    )
+                return base_sql
+            # Standard `LIMIT count [OFFSET integer]`: reject expressions like `LIMIT 1 + 99999` or `LIMIT 1e6`
+            rest = tokens[lim_idx + 2 :]
+            if rest:
+                valid_offset = (
+                    len(rest) == 2
+                    and rest[0].kind == "WORD"
+                    and rest[0].upper == "OFFSET"
+                    and rest[1].kind == "NUMBER"
+                    and rest[1].value.isdigit()
+                )
+                if not valid_offset:
+                    raise SQLGuardError("Trailing expression or scientific notation in LIMIT clause is forbidden.")
             cur_val = int(val_tok.value)
             if cur_val > self.config.max_limit:
                 return (
@@ -615,8 +701,10 @@ class SQLGuard:
 
         real_tables, ctes = _extract_tables_and_ctes_from_tokens(tokens)
 
-        # Anti-shadowing check: CTEs may never shadow RBAC-protected table names
-        shadowed = ctes & self.config.protected_tables
+        # Anti-shadowing check: CTEs may never shadow protected, forbidden, or system catalog tables
+        shadowed = ctes & (
+            self.config.protected_tables | self.config.forbidden_tables | self.config.forbidden_schemas
+        )
         if shadowed:
             return _reject(
                 f"CTE name shadows protected RBAC table(s): {', '.join(sorted(shadowed))}.",

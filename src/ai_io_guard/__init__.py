@@ -7,7 +7,7 @@ from .paths import PathGuard, PathGuardError, sanitize_null_bytes
 from .regex import SafeRegexError, is_safe_regex, safe_findall, safe_search
 from .sql import SQLGuard, SQLGuardConfig, SQLGuardError, SQLValidationResult, extract_sql_tables
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 __all__ = [
     "__version__",
