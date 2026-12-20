@@ -1,4 +1,4 @@
-"""Tests for deterministic Read-Only SQLGuard."""
+"""Tests for deterministic Read-Only SQLGuard including adversarial Goldfish bypass regressions."""
 
 from __future__ import annotations
 
@@ -20,30 +20,60 @@ def test_allows_safe_select_and_clamps_or_appends_limit() -> None:
     assert res_clamp.is_safe
     assert res_clamp.sanitized_sql.endswith("LIMIT 100")
 
+    # String literal 'LIMIT 1' or subquery LIMIT must NOT fool outer LIMIT enforcement
+    res_str_lim = guard.validate("SELECT id FROM orders WHERE note = 'LIMIT 1'")
+    assert res_str_lim.is_safe
+    assert res_str_lim.sanitized_sql.endswith("\nLIMIT 100")
 
-def test_blocks_mutations_stacked_queries_and_side_channels() -> None:
-    guard = SQLGuard(allowed_tables={"orders"})
+    res_sub_lim = guard.validate("SELECT id FROM orders WHERE customer_id IN (SELECT id FROM customers LIMIT 5)")
+    assert res_sub_lim.is_safe
+    assert res_sub_lim.sanitized_sql.endswith("\nLIMIT 100")
+
+    # Trailing line comment must be stripped so appended LIMIT is never commented out
+    res_comment = guard.validate("SELECT id FROM orders -- trailing note")
+    assert res_comment.is_safe
+    assert "--" not in res_comment.sanitized_sql
+    assert res_comment.sanitized_sql.endswith("\nLIMIT 100")
+
+
+def test_blocks_adversarial_bypasses_from_goldfish_audit() -> None:
+    guard = SQLGuard(allowed_tables={"orders"}, protected_tables={"orders"})
 
     attacks = [
+        # Classic mutations & stacked queries
         "DELETE FROM orders WHERE id = 1",
         "SELECT * FROM orders; DROP TABLE orders;",
         "SELECT * FROM orders WHERE pg_sleep(10) IS NULL",
         "SELECT * FROM pg_catalog.pg_tables",
         "SELECT * FROM orders UNION SELECT * FROM users",
+        "SELECT * FROM orders INTERSECT SELECT * FROM orders",
+        "SELECT * FROM orders EXCEPT SELECT * FROM orders",
         "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM t) SELECT * FROM t",
-        "SELECT * FROM orders /* comment */ ; INSERT INTO orders VALUES (1)",
-        "SELECT * FROM secret_table",
+        # Blocker 1: backslash escape, E'...', MySQL conditional comments, nested /*, dollar quotes, #
+        r"SELECT E'a\'' ; DROP TABLE users; -- '",
+        r"SELECT 'a\' ; DROP TABLE orders; -- '",
+        "SELECT /*!50000 DROP TABLE orders */ * FROM orders",
+        "SELECT /* /* nested */ */ * FROM orders",
+        "SELECT $tag$hello$tag$ FROM orders",
+        "SELECT * FROM orders # comment",
+        # Blocker 2: aliased comma-join, FROM ONLY, parenthesized table, self-named CTE, column-list CTE, MATERIALIZED
+        "SELECT * FROM orders a, secret_tbl b",
+        "SELECT * FROM ONLY secret_tbl",
+        "SELECT * FROM (secret_tbl)",
+        "WITH secret_tbl AS (SELECT * FROM secret_tbl) SELECT * FROM secret_tbl",
+        "WITH orders(id) AS (SELECT 1) SELECT * FROM orders",
+        'WITH "orders" AS (SELECT 1) SELECT * FROM orders',
+        "WITH orders AS MATERIALIZED (SELECT 1) SELECT * FROM orders",
+        # Blocker 3 & Major 4: LIMIT ALL, FETCH FIRST, FOR UPDATE, side-channel functions
+        "SELECT * FROM orders LIMIT ALL",
+        "SELECT * FROM orders FETCH FIRST 50000 ROWS ONLY",
+        "SELECT * FROM orders FOR UPDATE",
+        "SELECT pg_terminate_backend(123) FROM orders",
+        "SELECT load_extension('evil') FROM orders",
     ]
     for query in attacks:
         verdict = guard.validate(query)
         assert not verdict.is_safe, f"Expected block for: {query}"
-
-
-def test_blocks_cte_shadowing_protected_table_and_raises_option() -> None:
-    guard = SQLGuard(allowed_tables={"orders"}, protected_tables={"orders"})
-    verdict = guard.validate("WITH orders AS (SELECT 1 AS id) SELECT * FROM orders")
-    assert not verdict.is_safe
-    assert verdict.reason is not None and "shadows" in verdict.reason.lower()
 
     with pytest.raises(SQLGuardError):
         guard.validate("DROP TABLE orders", raise_on_error=True)

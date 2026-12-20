@@ -1,4 +1,4 @@
-"""Tests for Magic-Byte, OOXML Macro, Zip-Slip, and Zip-Bomb FileInspector."""
+"""Tests for Magic-Byte, OOXML Macro, External Rel, Zip-Slip, and Streaming Zip-Bomb FileInspector."""
 
 from __future__ import annotations
 
@@ -31,37 +31,60 @@ def test_valid_pdf_json_and_clean_docx() -> None:
     assert res.is_safe and res.detected_type == "docx" and res.extension_matches
 
 
-def test_blocks_executables_scripts_spoofing_macros_zipslip_and_zipbomb(tmp_path: Path) -> None:
-    inspector = FileInspector(FileInspectorConfig(max_compression_ratio=20.0, max_decompressed_bytes=5_000_000))
+def test_blocks_executables_scripts_padding_macros_external_rels_ole_zipslip_and_zipbomb(tmp_path: Path) -> None:
+    inspector = FileInspector(
+        FileInspectorConfig(max_compression_ratio=20.0, max_decompressed_bytes=5_000_000, max_file_bytes=3_000_000)
+    )
 
     # Spoofed PE executable pretending to be PDF
     pe = inspector.inspect_bytes(b"MZ\x90\x00\x03\x00\x00\x00", "invoice.pdf")
     assert not pe.is_safe and pe.detected_type == "blocked_executable"
 
-    # Script payload
-    xss = inspector.inspect_bytes(b"<html><script>alert(1)</script></html>", "note.txt")
+    # Script payload padded past byte 2048 (Goldfish Major 5 regression)
+    padded_xss = (b" " * 2500) + b"<script>alert(1)</script>"
+    xss = inspector.inspect_bytes(padded_xss, "note.txt")
     assert not xss.is_safe and xss.detected_type == "blocked_script"
+
+    # NUL byte padded past byte 2048 inside .txt must fail full-buffer text check
+    nul_txt = (b"a" * 2500) + b"\x00binary"
+    assert not inspector.inspect_bytes(nul_txt, "note.txt").is_safe
+
+    # Legacy OLE office blocked by default (allow_macros=False)
+    ole = inspector.inspect_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 64, "old.doc")
+    assert not ole.is_safe and ole.detected_type == "ole_office_blocked"
 
     # Extension spoofing (PDF bytes with .png extension)
     spoof = inspector.inspect_bytes(b"%PDF-1.7\nbody", "photo.png")
     assert not spoof.is_safe and not spoof.extension_matches
 
-    # VBA Macro inside DOCX
+    # VBA Macro & XLM macrosheet inside OOXML
     macro_docx = _make_zip_bytes({"word/document.xml": b"<w:document/>", "word/vbaProject.bin": b"macro"})
-    macro_res = inspector.inspect_bytes(macro_docx, "evil.docx")
-    assert not macro_res.is_safe and macro_res.detected_type == "ooxml_macro_blocked"
+    assert not inspector.inspect_bytes(macro_docx, "evil.docx").is_safe
+    xlm_xlsx = _make_zip_bytes({"xl/workbook.xml": b"<wb/>", "xl/macrosheets/sheet1.xml": b"<m/>"})
+    assert not inspector.inspect_bytes(xlm_xlsx, "evil.xlsx").is_safe
 
-    # Zip-Slip traversal
-    slip = _make_zip_bytes({"../../etc/passwd": b"root:x:0:0"})
-    slip_res = inspector.inspect_bytes(slip, "archive.docx")
-    assert not slip_res.is_safe and slip_res.detected_type == "zip_slip"
+    # External OOXML relationship (template injection)
+    ext_rel = _make_zip_bytes(
+        {
+            "word/document.xml": b"<w:document/>",
+            "word/_rels/settings.xml.rels": b'<Relationship Target="https://evil.example/t.dotm" TargetMode="External"/>',
+        }
+    )
+    ext_res = inspector.inspect_bytes(ext_rel, "phish.docx")
+    assert not ext_res.is_safe and ext_res.detected_type == "ooxml_external_ref_blocked"
 
-    # Zip-Bomb (highly compressible 2 MB of zeros)
+    # Zip-Slip traversal (including trailing /.. and exact ..)
+    for bad_name in ("../../etc/passwd", "foo/..", ".."):
+        slip = _make_zip_bytes({bad_name: b"x"})
+        slip_res = inspector.inspect_bytes(slip, "archive.docx")
+        assert not slip_res.is_safe and slip_res.detected_type == "zip_slip"
+
+    # Streamed Zip-Bomb (highly compressible 2 MB of zeros)
     bomb = _make_zip_bytes({"word/document.xml": b"0" * 2_000_000})
     bomb_res = inspector.inspect_bytes(bomb, "bomb.docx")
     assert not bomb_res.is_safe and bomb_res.detected_type == "zip_bomb"
 
-    # Disk file helper
+    # Disk file helper + max_file_bytes guard
     f = tmp_path / "good.txt"
     f.write_text("مرحبا 2026", encoding="utf-8")
     assert inspector.inspect_file(f).is_safe
