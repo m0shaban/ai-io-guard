@@ -1,0 +1,50 @@
+{
+  "sql_guard": {
+    "cases": 20,
+    "tp": 15,
+    "fp": 0,
+    "tn": 5,
+    "fn": 0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0,
+    "median_us": 41.45,
+    "p95_us": 98.7
+  },
+  "file_inspector": {
+    "cases": 8,
+    "tp": 5,
+    "fp": 0,
+    "tn": 3,
+    "fn": 0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0,
+    "median_us": 190.85,
+    "p95_us": 266.3
+  },
+  "regex_guard": {
+    "cases": 7,
+    "tp": 4,
+    "fp": 0,
+    "tn": 3,
+    "fn": 0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0,
+    "median_us": 9.5,
+    "p95_us": 85.1
+  },
+  "pii_pdpl_redactor": {
+    "cases": 17,
+    "tp": 11,
+    "fp": 0,
+    "tn": 6,
+    "fn": 0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0,
+    "median_us": 33.3,
+    "p95_us": 83.4
+  }
+}

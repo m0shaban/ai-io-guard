@@ -8,6 +8,7 @@ import sys
 
 from .files import FileInspector
 from .paths import PathGuard, PathGuardError
+from .pii import redact_pii
 from .regex import is_safe_regex
 from .sql import SQLGuard
 
@@ -34,6 +35,11 @@ def main(argv: list[str] | None = None) -> int:
 
     p_re = sub.add_parser("regex", help="Check a regex pattern for ReDoS safety")
     p_re.add_argument("pattern", help="Regex pattern string")
+
+    p_pii = sub.add_parser("pii", help="Deterministically redact global + MENA PDPL PII and secrets")
+    p_pii.add_argument("text", help="Input text to scan and redact")
+    p_pii.add_argument("--mode", choices=["label", "indexed", "mask"], default="label")
+    p_pii.add_argument("--include-ipv4", action="store_true")
 
     args = parser.parse_args(argv)
 
@@ -62,6 +68,11 @@ def main(argv: list[str] | None = None) -> int:
         ok, reason = is_safe_regex(args.pattern)
         print(json.dumps({"is_safe": ok, "reason": reason}, ensure_ascii=False, indent=2))
         return 0 if ok else 2
+
+    if args.command == "pii":
+        pii_res = redact_pii(args.text, mode=args.mode, include_ipv4=args.include_ipv4)
+        print(json.dumps(pii_res.to_dict(), ensure_ascii=False, indent=2))
+        return 0
 
     return 1
 

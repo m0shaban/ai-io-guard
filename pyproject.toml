@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ai-io-guard"
-version = "0.1.2"
-description = "Zero-dependency deterministic I/O security firewall for AI agents & RAG pipelines: Text-to-SQL read-only guard, Magic-Byte/OOXML/Zip-Bomb file inspector, symlink-safe path containment, ReDoS guard, and MCP server"
+version = "0.2.0"
+description = "Zero-dependency deterministic I/O security firewall for AI agents & RAG pipelines: Text-to-SQL read-only guard, Magic-Byte/OOXML/Zip-Bomb/XXE file inspector, Global + MENA PDPL PII redactor, symlink-safe path containment, ReDoS guard, Agent Skill, and MCP server"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -22,6 +22,8 @@ keywords = [
     "zip-bomb",
     "path-traversal",
     "redos",
+    "pii-redaction",
+    "pdpl",
     "rag",
     "mcp",
     "model-context-protocol",

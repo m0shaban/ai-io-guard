@@ -14,6 +14,7 @@ from typing import Any, TextIO
 from . import __version__
 from .files import FileInspector, FileInspectorConfig
 from .paths import PathGuard, PathGuardError, sanitize_null_bytes
+from .pii import RedactionMode, redact_pii
 from .regex import is_safe_regex, safe_findall
 from .sql import SQLGuard
 
@@ -93,6 +94,22 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["payload"],
         },
     },
+    {
+        "name": "redact_pii",
+        "description": (
+            "Deterministically redact secrets, API keys, Luhn-valid credit cards, ISO 13616 IBANs, "
+            "US SSNs, emails, phones, and MENA PDPL national IDs (Egypt, Saudi, UAE) offline."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string"},
+                "mode": {"type": "string", "enum": ["label", "indexed", "mask"], "default": "label"},
+                "include_ipv4": {"type": "boolean", "default": False},
+            },
+            "required": ["text"],
+        },
+    },
 ]
 
 
@@ -138,6 +155,17 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 
     if name == "sanitize_null_bytes":
         return {"cleaned": sanitize_null_bytes(arguments["payload"])}
+
+    if name == "redact_pii":
+        raw_mode = str(arguments.get("mode", "label"))
+        mode: RedactionMode = (
+            raw_mode if raw_mode in ("label", "indexed", "mask") else "label"  # type: ignore[assignment]
+        )
+        return redact_pii(
+            str(arguments["text"]),
+            mode=mode,
+            include_ipv4=bool(arguments.get("include_ipv4", False)),
+        ).to_dict()
 
     raise ValueError(f"Unknown tool: {name!r}")
 
